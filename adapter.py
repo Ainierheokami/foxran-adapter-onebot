@@ -9,6 +9,11 @@ from typing import Any, Dict, List, Optional
 import re
 from app.logger import setup_logger
 
+try:
+    from app.message import Notice as _Notice  # 宿主 4.15.4 起有群通知消息段
+except ImportError:  # pragma: no cover - 旧宿主
+    _Notice = None
+
 logger = setup_logger(__name__)
 # 表情包的摘要，宿主按它认出表情包（Image.is_sticker）
 _STICKER_SUMMARY = "[动画表情]"
@@ -241,6 +246,8 @@ class OneBotAdapter(BasePlatformAdapter):
                 segments.append(Forward(id=data.get("id")))
             elif seg_type == "face":
                 segments.append(Face(id=str(data.get("id")), text=data.get("text")))
+            elif seg_type == "notice" and isinstance(data, dict) and _Notice is not None:
+                segments.append(_Notice(**data))
             else:
                 if isinstance(data, dict):
                     params = ",".join(f"{k}={v}" for k, v in data.items())

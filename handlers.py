@@ -474,6 +474,20 @@ async def handle_onebot_event(event: Dict[str, Any], account_id: str = "default"
         }
         binding.event = event
         logger.info(f"OneBot 收到戳一戳: target={target_id}")
+    elif post_type == "notice" and _notice_segment(event) is not None:
+        # 群通知（禁言、撤回、进退群、改名片、表情回应、设精华……）：一条 notice 消息段，
+        # 发送人记成“群通知”而不是做这件事的人（不是谁说的话）；名字和原话由宿主补
+        _remember_role_from_notice(event)
+        _log_onebot_non_message(event)
+        notice_type = str(event.get("notice_type") or "")
+        event = {
+            **event,
+            "message_type": "group",
+            "message": [{"type": "notice", "data": _notice_segment(event)}],
+            "sender": {"nickname": "群通知"},
+            "user_id": NOTICE_SENDER_ID,
+        }
+        binding.event = event
     elif post_type != "message":
         if post_type == "notice":
             _remember_role_from_notice(event)
@@ -502,6 +516,57 @@ async def handle_onebot_event(event: Dict[str, Any], account_id: str = "default"
         ),
         raw_event=event,
     ))
+
+
+# 群通知的发送人：平台事实，不算在任何群友头上
+NOTICE_SENDER_ID = "notice"
+_NOTICE_TYPES = {
+    "group_ban", "group_recall", "group_increase", "group_decrease", "group_card",
+    "group_msg_emoji_like", "essence", "group_admin",
+}
+
+
+def _notice_segment(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """群里的通知 → notice 消息段的数据；不是群通知、或宿主还不认识 notice 段时返回 None。"""
+    notice_type = str(event.get("notice_type") or "")
+    if notice_type not in _NOTICE_TYPES or not event.get("group_id") or not _host_has_notice():
+        return None
+
+    def text(key: str) -> Optional[str]:
+        value = event.get(key)
+        return str(value) if value not in (None, "") else None
+
+    data: Dict[str, Any] = {
+        "kind": notice_type,
+        "sub_type": str(event.get("sub_type") or ""),
+        "user_id": text("user_id"),
+        "operator_id": text("operator_id"),
+    }
+    if notice_type == "group_ban":
+        data["duration"] = int(event.get("duration") or 0)
+    if notice_type in ("group_recall", "group_msg_emoji_like", "essence"):
+        data["message_id"] = text("message_id")
+    if notice_type == "essence":
+        # 被设精华的那条是谁说的
+        data["user_id"] = text("sender_id") or data["user_id"]
+    if notice_type == "group_msg_emoji_like":
+        likes = event.get("likes") if isinstance(event.get("likes"), list) else []
+        emoji = "".join(f"[表情{like.get('emoji_id')}]" for like in likes if isinstance(like, dict) and like.get("emoji_id"))
+        data["emoji"] = emoji or None
+        if not data["sub_type"]:
+            data["sub_type"] = "add" if event.get("is_add", True) else "remove"
+    if notice_type == "group_card":
+        data["card_old"] = str(event.get("card_old") or "")
+        data["card_new"] = str(event.get("card_new") or "")
+    return {key: value for key, value in data.items() if value is not None}
+
+
+def _host_has_notice() -> bool:
+    try:
+        from app.message import Notice  # noqa: F401  宿主 4.15.4 起
+    except ImportError:
+        return False
+    return True
 
 
 def _event_key(event: Dict[str, Any], account_id: str) -> str:
