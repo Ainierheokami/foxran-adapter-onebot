@@ -88,7 +88,9 @@ async def enable():
 async def disable():
     """Stop adapter-owned resources without uninstalling."""
     from .network.client import onebot_v11_client
+    from .network.reverse_ws import close_reverse_sockets
     await onebot_v11_client.stop()
+    await close_reverse_sockets()
     try:
         from app.adapters.outbound_tracker import get_outbound_tracker
         get_outbound_tracker().unregister_owner("adapter:onebot")

@@ -3,6 +3,7 @@
 import hmac
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
 from app.logger import setup_logger
 from app.adapters.onebot_v11.config import onebot_v11_config
@@ -25,6 +26,25 @@ def reverse_socket_for(account_id: str) -> WebSocket | None:
 
 def reverse_connection_status() -> dict[str, int]:
     return dict(_reverse_connections)
+
+
+async def close_reverse_sockets() -> int:
+    """Drop every reverse connection so the OneBot side reconnects.
+
+    A hot update re-imports this module with an empty registry while the old
+    connections keep receiving through the old code, so replies would find no
+    socket until a restart. Closing them makes the implementation reconnect to
+    the freshly loaded handler.
+    """
+    sockets = list(_reverse_sockets.items())
+    _reverse_sockets.clear()
+    for account_id, websocket in sockets:
+        try:
+            await websocket.close(code=1012, reason="adapter reloading")
+            logger.info("OneBot v11 反向 WS 已主动断开（适配器停用/重载）：account=%s", account_id)
+        except Exception as e:
+            logger.debug(f"关闭反向 WS 失败（可能已断开）: {e}")
+    return len(sockets)
 
 
 def _get_cookie_value(websocket: WebSocket, key: str) -> str:
@@ -102,6 +122,11 @@ async def _onebot_v11_reverse_ws(websocket: WebSocket, account_id: str):
                 logger.info("OneBot v11 反向 WS 客户端主动断开：account=%s", account_id)
                 break
             except Exception as e:
+                if (
+                    websocket.client_state != WebSocketState.CONNECTED
+                    or websocket.application_state != WebSocketState.CONNECTED
+                ):
+                    break
                 logger.warning(f"反向 WS 接收异常: {e}", exc_info=True)
                 continue
 
