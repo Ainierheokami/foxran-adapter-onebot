@@ -487,6 +487,8 @@ async def handle_onebot_event(event: Dict[str, Any], account_id: str = "default"
             "sender": {"nickname": "群通知"},
             "user_id": NOTICE_SENDER_ID,
         }
+        # 撤回 / 表情回应 / 设精华的 message_id 是被涉及那条原消息的，不能当这条通知自己的平台 ID
+        event.pop("message_id", None)
         binding.event = event
     elif post_type != "message":
         if post_type == "notice":
