@@ -127,3 +127,36 @@ async def test_no_answer_from_the_platform_is_not_a_failure(port, monkeypatch):
 
     await port.deliver(SESSION, GROUP, _message("A"), "m1")
     assert not onebot_action_tracker._pending
+
+
+async def test_a_poke_in_a_group_goes_out_as_group_poke_and_the_text_still_sends(port):
+    # 实现端不让群里把戳一戳当消息元素发，整条拒收（连文字一起）
+    from app.message import MessageChain, Poke, Text
+
+    calls = []
+
+    async def transport(action, params, echo=None):
+        calls.append((action, params))
+        asyncio.get_running_loop().call_soon(onebot_action_tracker.resolve, echo, {"status": "ok", "echo": echo})
+        return True
+
+    port._transport = lambda account_id: transport
+    session = SimpleNamespace(session_id="s1", log=SimpleNamespace(platform_id_of=lambda _id: None),
+                              conversation=GROUP)
+    message = port.encode(session, MessageChain([Text(text="戳戳戳 "), Poke(target="123")]))
+    await port.deliver(session, GROUP, message, None)
+
+    assert calls == [
+        ("send_group_msg", {"group_id": 987, "message": "戳戳戳 "}),
+        ("group_poke", {"group_id": 987, "user_id": 123}),
+    ]
+
+
+def test_a_poke_in_a_private_chat_stays_in_the_message():
+    from app.message import MessageChain, Poke
+
+    private = ConversationRef(platform="onebot", scope="private", id="123", account_id="bot", self_id="999")
+    session = SimpleNamespace(session_id="s1", log=SimpleNamespace(platform_id_of=lambda _id: None), conversation=private)
+    message = senders.OneBotOutboundPort().encode(session, MessageChain([Poke(target="123")]))
+
+    assert message.payload == [("message", "[CQ:poke,qq=123]")]

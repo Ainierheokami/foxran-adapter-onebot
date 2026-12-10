@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlparse
 from starlette.websockets import WebSocketState
 
 from app.logger import setup_logger
-from app.message import ExtensionSegment, File, MessageChain, Reply, Segment, Video, Voice, segment_registry
+from app.message import ExtensionSegment, File, MessageChain, Poke, Reply, Segment, Video, Voice, segment_registry
 from app.outbound import OutboundMessage, RecallRefused
 from app.adapters.onebot_v11.store.action_tracker import onebot_action_tracker
 
@@ -191,10 +191,16 @@ class OneBotOutboundPort:
                 parts.append(("message", adapter.to_platform_format(MessageChain(list(run)))))
                 run.clear()
 
+        conversation = getattr(session_ctx, "conversation", None)
+        in_group = bool(getattr(conversation, "is_group", False))
         for seg in _flatten(segments):
             if isinstance(seg, Reply):
                 seg = _with_platform_reply_id(session_ctx, seg)
-            if isinstance(seg, File):
+            if isinstance(seg, Poke) and in_group:
+                # 群里的戳一戳不能当消息元素发（实现端整条拒收，连文字一起），走 group_poke 动作
+                flush()
+                parts.append(("poke", seg))
+            elif isinstance(seg, File):
                 flush()
                 parts.append(("file", seg))
             elif isinstance(seg, _STANDALONE):
@@ -204,7 +210,7 @@ class OneBotOutboundPort:
             else:
                 run.append(seg)
         flush()
-        text = "".join(adapter.to_platform_format(item) if kind == "file" else item for kind, item in parts)
+        text = "".join(adapter.to_platform_format(item) if kind in ("file", "poke") else item for kind, item in parts)
         return OutboundMessage(text=text, payload=parts)
 
     async def deliver(self, session_ctx: Any, conversation: Any, message: OutboundMessage, message_id: Optional[str]) -> Optional[str]:
@@ -252,6 +258,11 @@ class OneBotOutboundPort:
                 if kind == "message":
                     if item.strip():
                         await send(message_action, {**target, "message": item}, what="文字")
+                    continue
+                if kind == "poke":
+                    target_id = _coerce_int(item.target)
+                    if conversation.is_group and target_id:
+                        await send("group_poke", {**target, "user_id": target_id}, what="戳一戳")
                     continue
                 if kind == "media":
                     what = "视频" if item.startswith("[CQ:video") else "语音"
